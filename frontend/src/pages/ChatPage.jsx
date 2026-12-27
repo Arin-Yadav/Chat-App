@@ -80,12 +80,13 @@ const ChatPage = ({ room }) => {
 
   const [messages, setMessages] = useState([]);
   const [text, setText] = useState("");
+  const [isSending, setIsSending] = useState(false);
   const [typingUsers, setTypingUsers] = useState([]);
   const typingTimeoutRef = useRef(null);
   const isTypingRef = useRef(false);
 
   // Use socket with callback
-  const { sendMessage, startTyping, stopTyping } = useSocket(
+  const { sendMessage, startTyping, stopTyping, onlineCount } = useSocket(
     room._id,
     userId,
     (message) => {
@@ -112,20 +113,41 @@ const ChatPage = ({ room }) => {
 
   // Fetch history when room changes
   useEffect(() => {
+    let active = true;
+    setMessages([]);
+    setTypingUsers([]);
+
     const fetchMessages = async () => {
       try {
         const res = await axios.get(
           `${import.meta.env.VITE_API_URL}/messages/${room._id}`,
           { withCredentials: true },
         );
-        setMessages(res.data.messages);
+        const history = res.data.messages || [];
+        if (active) {
+          setMessages((current) => {
+            const historyIds = new Set(history.map((message) => message._id));
+            return [
+              ...history,
+              ...current.filter((message) => !historyIds.has(message._id)),
+            ];
+          });
+        }
       } catch (error) {
-        console.log(error);
-        showToast("error", "Failed to load messages");
+        if (active) {
+          showToast(
+            "error",
+            error.response?.data?.message || "Failed to load messages",
+          );
+        }
       }
     };
     if (room?._id) fetchMessages();
-  }, [room]);
+
+    return () => {
+      active = false;
+    };
+  }, [room?._id]);
 
   const handleInputChange = (e) => {
     const value = e.target.value;
@@ -143,12 +165,21 @@ const ChatPage = ({ room }) => {
     }
   };
 
-  const handleSend = (e) => {
+  const handleSend = async (e) => {
     e.preventDefault();
     clearTyping();
-    if (!text.trim()) return;
-    sendMessage(text); // socket handles sending
-    setText("");
+    const messageText = text;
+    if (!messageText.trim() || isSending) return;
+
+    setIsSending(true);
+    try {
+      await sendMessage(messageText);
+      setText((current) => (current === messageText ? "" : current));
+    } catch (error) {
+      showToast("error", error.message || "Failed to send message");
+    } finally {
+      setIsSending(false);
+    }
   };
 
   return (
@@ -174,8 +205,8 @@ const ChatPage = ({ room }) => {
                 </span>
               ) : (
                 // TODO => Find a way to add total members in the room object
-                <span className="text-xs text-gray-500">
-                  {room?.members?.length || 0} members
+                <span className="text-xs text-green-500">
+                  {onlineCount} online
                 </span>
               )}
             </div>
@@ -198,7 +229,8 @@ const ChatPage = ({ room }) => {
         />
         <button
           type="submit"
-          className="bg-blue-500 text-white px-8 py-2 rounded-full cursor-pointer outline-none hover:bg-blue-600 transition">
+          disabled={isSending}
+          className="bg-blue-500 text-white px-8 py-2 rounded-full cursor-pointer outline-none hover:bg-blue-600 transition disabled:cursor-not-allowed disabled:opacity-60">
           Send
         </button>
       </form>

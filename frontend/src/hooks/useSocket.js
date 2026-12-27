@@ -1,5 +1,4 @@
-// hooks/useSocket.js
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { io } from "socket.io-client";
 
 export const useSocket = (
@@ -11,6 +10,7 @@ export const useSocket = (
 ) => {
   const socketRef = useRef(null);
   const callbacksRef = useRef({});
+  const [presence, setPresence] = useState({ roomId: null, count: 0 });
 
   useEffect(() => {
     callbacksRef.current = { onMessageReceived, onTyping, onStopTyping };
@@ -18,52 +18,72 @@ export const useSocket = (
 
   useEffect(() => {
     if (!socketRef.current) {
-      socketRef.current = io("http://localhost:5000");
+      socketRef.current = io("http://localhost:5000", {
+        withCredentials: true,
+      });
     }
 
     const socket = socketRef.current;
 
-    if (roomId) {
-      socket.emit("joinRoom", roomId);
-    }
-
-    socket.on("receiveMessage", (message) => {
+    const join = () => {
+      if (roomId) socket.emit("joinRoom", roomId);
+    };
+    const handleCount = ({ roomName, count }) => {
+      if (roomName === roomId) setPresence({ roomId, count });
+    };
+    const handleMessage = (message) => {
       callbacksRef.current.onMessageReceived?.(message);
-    });
-
-    socket.on("userTyping", ({ username }) => {
+    };
+    const handleTyping = ({ username }) => {
       callbacksRef.current.onTyping?.(username);
-    });
-
-    socket.on("userStopTyping", ({ username }) => {
+    };
+    const handleStopTyping = ({ username }) => {
       callbacksRef.current.onStopTyping?.(username);
-    });
+    };
+
+    socket.on("onlineCount", handleCount);
+    socket.on("connect", join); // also rejoins after a reconnect
+    socket.on("receiveMessage", handleMessage);
+    socket.on("userTyping", handleTyping);
+    socket.on("userStopTyping", handleStopTyping);
+
+    if (socket.connected) join();
 
     return () => {
-      if (roomId) {
-        socket.emit("leaveRoom", roomId);
-      }
-      socket.off("receiveMessage");
-      socket.off("userTyping");
-      socket.off("userStopTyping");
+      if (roomId) socket.emit("leaveRoom");
+      socket.off("onlineCount", handleCount);
+      socket.off("connect", join);
+      socket.off("receiveMessage", handleMessage);
+      socket.off("userTyping", handleTyping);
+      socket.off("userStopTyping", handleStopTyping);
     };
   }, [roomId]);
 
   useEffect(() => {
     return () => {
-      if (socketRef.current) {
-        socketRef.current.disconnect();
-        socketRef.current = null;
-      }
+      socketRef.current?.disconnect();
+      socketRef.current = null;
     };
   }, []);
 
   const sendMessage = useCallback(
     (text) => {
-      if (roomId && userId && socketRef.current) {
-        const msg = { roomId, sender: userId, text };
-        socketRef.current.emit("sendMessage", msg);
+      const socket = socketRef.current;
+      if (!roomId || !userId || !socket?.connected) {
+        return Promise.reject(new Error("Chat connection is not ready."));
       }
+
+      return new Promise((resolve, reject) => {
+        socket.timeout(5000).emit("sendMessage", { roomId, text }, (error, result) => {
+          if (error) {
+            reject(new Error("Message send timed out. Please try again."));
+          } else if (!result?.success) {
+            reject(new Error(result?.message || "Message could not be sent."));
+          } else {
+            resolve();
+          }
+        });
+      });
     },
     [roomId, userId],
   );
@@ -86,5 +106,8 @@ export const useSocket = (
     [roomId],
   );
 
-  return { sendMessage, startTyping, stopTyping };
+  // ignore a count left over from the previous room
+  const onlineCount = presence.roomId === roomId ? presence.count : 0;
+
+  return { sendMessage, startTyping, stopTyping, onlineCount };
 };

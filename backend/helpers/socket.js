@@ -1,6 +1,9 @@
-// socket.js
+import cookieParser from "cookie-parser";
+import jwt from "jsonwebtoken";
+import mongoose from "mongoose";
 import { Server } from "socket.io";
 import Message from "../models/messages.models.js";
+import registerPresence from "./presence.js";
 
 let io;
 
@@ -12,91 +15,100 @@ export const initSocket = (server) => {
     },
   });
 
-  io.on("connection", (socket) => {
-    // console.log("User connected:", socket.id);
+  io.engine.use(cookieParser());
+  io.use((socket, next) => {
+    try {
+      const token = socket.request.cookies?.["access-token"];
+      const payload = jwt.verify(token, process.env.JWT_SECRET);
+      if (typeof payload === "string" || !payload.id) {
+        return next(new Error("Unauthorized"));
+      }
 
+      socket.data.userId = String(payload.id);
+      socket.data.username = payload.username;
+      next();
+    } catch {
+      next(new Error("Unauthorized"));
+    }
+  });
+
+  registerPresence(io);
+
+  io.on("connection", (socket) => {
     const clearTyping = () => {
       const typing = socket.data.typing;
       if (!typing) return;
 
       socket.to(typing.roomId).emit("userStopTyping", {
-        username: typing.username,
+        username: socket.data.username,
       });
       delete socket.data.typing;
     };
 
     socket.on("joinRoom", (roomId) => {
-      if (typeof roomId !== "string" || !roomId) return;
+      if (socket.data.typing?.roomId !== roomId) clearTyping();
+    });
+    socket.on("leaveRoom", clearTyping);
 
-      if (socket.data.roomId && socket.data.roomId !== roomId) {
-        clearTyping();
-        socket.leave(socket.data.roomId);
+    socket.on("sendMessage", async (data, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      if (
+        !data ||
+        typeof data.roomId !== "string" ||
+        !mongoose.isValidObjectId(data.roomId) ||
+        typeof data.text !== "string" ||
+        !data.text.trim()
+      ) {
+        reply({ success: false, message: "Invalid message." });
+        return;
       }
-      socket.data.roomId = roomId;
-      socket.join(roomId);
-      // console.log(`User ${socket.id} joined room ${roomId}`);
-    });
+      if (!socket.rooms.has(data.roomId)) {
+        reply({
+          success: false,
+          message: "Join the room before sending a message.",
+        });
+        return;
+      }
 
-    socket.on("leaveRoom", (roomId) => {
-      if (socket.data.roomId !== roomId) return;
-
-      clearTyping();
-      socket.leave(roomId);
-      delete socket.data.roomId;
-    });
-
-    socket.on("sendMessage", async (data) => {
       try {
-        let message = new Message({
+        let message = await Message.create({
           room: data.roomId,
-          sender: data.sender,
+          sender: socket.data.userId,
           text: data.text,
         });
-        message = await message.save();
         message = await message.populate("sender", "username");
-
-        // Emit to everyone in the room/  the backend broadcasts the saved message to everyone in that Socket.IO room using receiveMessage
         io.to(data.roomId).emit("receiveMessage", message);
-      } catch (err) {
-        console.error("Error saving message:", err);
+        reply({ success: true });
+      } catch (error) {
+        console.error("Error saving message:", error);
+        reply({ success: false, message: "Message could not be saved." });
       }
     });
 
     socket.on("typing", (data = {}) => {
-      const { roomId, username } = data;
-      if ( socket.data.roomId !== roomId || typeof username !== "string" || !username) {
-        return;
-      }
-
-      const currentTyping = socket.data.typing; // see what this does
+      const { roomId } = data || {};
       if (
-        currentTyping?.roomId === roomId &&
-        currentTyping?.username === username
+        typeof roomId !== "string" ||
+        socket.data.roomName !== roomId ||
+        !socket.data.username
       ) {
         return;
       }
 
+      if (socket.data.typing?.roomId === roomId) return;
       clearTyping();
-      socket.data.typing = { roomId, username };
-      socket.to(roomId).emit("userTyping", { username });
+      socket.data.typing = { roomId };
+      socket.to(roomId).emit("userTyping", {
+        username: socket.data.username,
+      });
     });
 
     socket.on("stopTyping", (data = {}) => {
-      const { roomId, username } = data;
-      if (
-        socket.data.typing?.roomId !== roomId ||
-        socket.data.typing?.username !== username
-      ) {
-        return;
-      }
-
-      clearTyping();
+      const { roomId } = data || {};
+      if (socket.data.typing?.roomId === roomId) clearTyping();
     });
 
-    socket.on("disconnect", () => {
-      clearTyping();
-      console.log("User disconnected:", socket.id);
-    });
+    socket.on("disconnect", clearTyping);
   });
 
   return io;

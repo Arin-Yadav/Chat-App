@@ -3,21 +3,17 @@ import http from "http";
 import mongoose from "mongoose";
 import cors from "cors";
 import dotenv from "dotenv";
-import { Server } from "socket.io";
+import cookieParser from "cookie-parser";
+
 import authRoutes from "./routes/auth.routes.js";
 import roomRoutes from "./routes/rooms.routes.js";
 import messageRoutes from "./routes/messages.routes.js";
-import Message from "./models/messages.models.js";
+import { initSocket } from "./helpers/socket.js";
 
 dotenv.config();
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server, {
-  cors: {
-    origin: "http://localhost:5173",
-    credentials: true,
-  },
-});
+const io = initSocket(server);
 
 app.use(
   cors({
@@ -26,6 +22,7 @@ app.use(
   }),
 );
 
+app.use(cookieParser());
 app.use(express.json());
 
 app.use("/auth", authRoutes);
@@ -37,42 +34,6 @@ mongoose
   .connect(process.env.MONGO_URI)
   .then(() => console.log("MongoDB connected"))
   .catch((err) => console.error(err));
-
-// Socket.io setup
-io.on("connection", (socket) => {
-  socket.on("joinRoom", (roomId) => {
-    socket.join(roomId);
-  });
-
-  socket.on("sendMessage", async (data) => {
-    try {
-      let message = new Message({
-        room: data.roomId, // correct field
-        sender: data.sender, // ObjectId
-        text: data.text,
-      });
-      await message.save();
-      message = await message.populate("sender", "username");
-
-      // unified event name
-      io.to(data.roomId).emit("receiveMessage", message);
-    } catch (err) {
-      console.error("Error saving message:", err);
-    }
-  });
-
-  // Typing indicator events
-  socket.on("typing", ({ roomId, username }) => {
-    socket.to(roomId).emit("userTyping", { username });
-  });
-  socket.on("stopTyping", ({ roomId, username }) => {
-    socket.to(roomId).emit("userStopTyping", { username });
-  });
-
-  // socket.on("disconnect", () => {
-  //   console.log("User disconnected:", socket.id);
-  // });
-});
 
 app.use((err, req, res, next) => {
   const statusCode = err.statusCode || 500;
