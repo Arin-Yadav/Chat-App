@@ -14,7 +14,7 @@ const Navbar = ({ onToggleSidebar, sidebarOpen }) => {
   };
 
   return (
-    <nav className="flex justify-between items-center bg-blue-800 text-white px-5 py-3">
+    <nav className="flex justify-between items-center bg-blue-800 text-white px-5 py-3 h-16">
       <div className="flex gap-2">
         <button
           className="lg:hidden p-2 text-white rounded-md hover:bg-gray-200"
